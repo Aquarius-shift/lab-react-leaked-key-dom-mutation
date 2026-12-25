@@ -1,0 +1,106 @@
+name: Set up lab issues
+
+on:
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: setup-lab-issues
+  cancel-in-progress: false
+
+jobs:
+  populate:
+    if: >-
+      github.repository_owner != 'Aquarius-shift' &&
+      github.repository_owner_id != '373341709' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Create missing assignments in this copy
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TICKETS: |
+            [
+              {
+                "id": "601",
+                "title": "[Audit 601] A city search exposes the weather provider’s credential",
+                "body": "**Reported by** Release reviewer · Fictional lab scenario\n\n### Observed behavior\n\nA reviewer found the provider credential in material delivered to the browser. The provider charges the project for requests made with it.\n\n### Expected behavior\n\nA visitor should be able to look up a city without receiving or sending a provider credential.\n\n### Reproduce locally\n\n1. Start the local weather demo and search for Lisbon. The provider in this lab is simulated.\n2. Inspect the browser’s request and the delivered client files for the demo credential. Compare the request with the release contract.\n\n### Acceptance criteria\n\n- [ ] The browser sends only the city to the documented weather endpoint. No provider key appears in client code, request data or responses.\n- [ ] Lisbon still returns its current weather and an unknown city still produces the documented error.\n- [ ] `npm run audit` passes ticket `#601` and `npm run happy` stays green.",
+                "labels": {
+                  "bug": "d73a4a",
+                  "audit-ticket": "4C3DA5",
+                  "security": "B42318"
+                }
+              },
+              {
+                "id": "602",
+                "title": "[Audit 602] Searching the second weather card changes the first one",
+                "body": "**Reported by** Travel page QA · Fictional lab scenario\n\n### Observed behavior\n\nAfter a Lisbon lookup in the first card, searching for Oslo in the second card replaces Lisbon’s reading. The second card still shows placeholders.\n\n### Expected behavior\n\nEach card should keep its own city and readings when another card receives a result.\n\n### Reproduce locally\n\n1. Run the two-card scenario for ticket 602 in `npm run audit`. It searches the first card for Lisbon and the second for Oslo.\n2. Compare both cards after the second search completes, including their humidity values.\n\n### Acceptance criteria\n\n- [ ] The first card keeps Lisbon at 21°C and 64% humidity. The second shows Oslo at 7°C and 81%.\n- [ ] A later search updates only the selected card. Single-card searches and error recovery continue to work.\n- [ ] `npm run audit` passes ticket `#602` and `npm run happy` stays green.",
+                "labels": {
+                  "bug": "d73a4a",
+                  "audit-ticket": "4C3DA5"
+                }
+              },
+              {
+                "id": "603",
+                "title": "[Audit 603] The project page promises maps and forecasts that users cannot find",
+                "body": "**Reported by** Pilot coordinator · Fictional lab scenario\n\n### Observed behavior\n\nTwo testers tried to open a precipitation map and a seven-day forecast after reading the project page. Neither could find those features.\n\n### Expected behavior\n\nEvery advertised feature should be available in the released weather card.\n\n### Reproduce locally\n\n1. Read the public feature list, then run the local card and search for Nairobi.\n2. Try to demonstrate each advertised feature using the available controls and results.\n\n### Acceptance criteria\n\n- [ ] The feature list describes the current temperature and humidity lookup.\n- [ ] The page makes no release claims for precipitation maps or seven-day forecasts that the card cannot demonstrate.\n- [ ] `npm run audit` passes ticket `#603` and `npm run happy` stays green.",
+                "labels": {
+                  "documentation": "0075ca",
+                  "audit-ticket": "4C3DA5"
+                }
+              }
+            ]
+        run: |
+          import json, os, re, subprocess, time
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          if repo.split("/")[0].casefold() == "aquarius-shift":
+              raise SystemExit("Run setup in your own copy.")
+
+          def api(path, payload=None):
+              cmd = ["gh", "api", f"repos/{repo}/{path}"]
+              if payload is None:
+                  cmd += ["--paginate", "--slurp"]
+                  return [item for page in json.loads(subprocess.check_output(cmd)) for item in page]
+              cmd += ["--method", "POST", "--input", "-"]
+              result = subprocess.check_output(cmd, input=json.dumps(payload).encode())
+              time.sleep(1)
+              return json.loads(result)
+
+          tickets = json.loads(os.environ["TICKETS"])
+          existing = api("issues?state=all&per_page=100")
+          seen = set()
+          for item in existing:
+              if "pull_request" in item:
+                  continue
+              # Keep completed work and progress intact, even after a title change.
+              marker = re.search(r"<!-- aquarius-audit:(\d+) -->", item.get("body") or "")
+              title = re.match(r"^\[Audit (\d+)\]", item["title"])
+              if marker or title:
+                  seen.add((marker or title).group(1))
+
+          labels = {label["name"].casefold() for label in api("labels?per_page=100")}
+          created = 0
+          for ticket in tickets:
+              number = ticket["id"]
+              if number in seen:
+                  print(f"Audit {number} already exists. Skipping.")
+                  continue
+              for label, color in ticket["labels"].items():
+                  if label.casefold() not in labels:
+                      api("labels", {"name": label, "color": color})
+                      labels.add(label.casefold())
+              base = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/blob/{os.environ['GITHUB_SHA']}"
+              body = (f"<!-- aquarius-audit:{number} -->\n\n" + ticket["body"]
+                      + f"\n\n[Setup]({base}/README.md) · [Audit brief]({base}/AUDIT_BRIEF.md)"
+                      + "\n\nClose this issue when the acceptance criteria pass in your copy.")
+              result = api("issues", {"title": ticket["title"], "body": body,
+                                       "labels": list(ticket["labels"])})
+              print(f"Audit {number} created as issue #{result['number']}.")
+              seen.add(number)
+              created += 1
+          print(f"Created {created} of {len(tickets)} assignments. See the Issues tab.")
